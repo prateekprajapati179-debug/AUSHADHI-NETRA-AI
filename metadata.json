@@ -1,0 +1,6 @@
+{
+  "name": "AUSHADHI NETRA AI",
+  "description": "India's Predictive Healthcare Supply Intelligence Network — Predict Shortages. Rescue Supplies. Protect Healthcare.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

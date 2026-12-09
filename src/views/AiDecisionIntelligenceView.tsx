@@ -12,7 +12,7 @@ interface AiDecisionIntelligenceViewProps {
 const SAMPLE_QUESTIONS = [
   'Why is Facility A at risk for Medicine X and how can Facility B help?',
   'Which expiring batches can be rescued safely under FEFO right now?',
-  'What are the top critical shortages across the 12-hospital network?',
+  'What are the top critical shortages across the 14-facility network?',
 ];
 
 export function AiDecisionIntelligenceView({
@@ -25,16 +25,29 @@ export function AiDecisionIntelligenceView({
   const [response, setResponse] = useState<{
     answer: string;
     engineLabel: string;
+    mode?: 'gemini' | 'deterministic-fallback';
+    dataSource?: string;
+    fallbackReason?: string;
+    simulatedNotice?: string;
     citedRecords: { label: string; value: string }[];
   } | null>(null);
   const [auditLogs, setAuditLogs] = useState<
     { id: number; action: string; actor: string; details: string; created_at: string }[]
   >([]);
+  const [auditError, setAuditError] = useState<string | null>(null);
+
+  const loadAuditLogs = async () => {
+    setAuditError(null);
+    try {
+      const res = await fetchAuditLogs();
+      setAuditLogs(res.logs);
+    } catch (err: any) {
+      setAuditError(err?.message || 'Unable to load decision audit trail.');
+    }
+  };
 
   useEffect(() => {
-    fetchAuditLogs()
-      .then((res) => setAuditLogs(res.logs))
-      .catch(() => {});
+    void loadAuditLogs();
   }, [overview]);
 
   const handleAsk = async (qToAsk: string) => {
@@ -77,7 +90,13 @@ export function AiDecisionIntelligenceView({
             </p>
           </div>
           {response && (
-            <span className="text-[11px] font-medium text-cyan-300">{response.engineLabel}</span>
+            <span
+              className={`text-[11px] font-medium ${
+                response.mode === 'gemini' ? 'text-teal-300' : 'text-cyan-300'
+              }`}
+            >
+              {response.engineLabel}
+            </span>
           )}
         </div>
 
@@ -128,6 +147,11 @@ export function AiDecisionIntelligenceView({
             <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-line">
               {response.answer}
             </p>
+            {response.fallbackReason && (
+              <div className="rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+                {response.fallbackReason}
+              </div>
+            )}
             <div className="flex flex-wrap gap-4 border-t border-slate-800 pt-2.5 text-xs">
               {response.citedRecords.map((rec) => (
                 <div key={rec.label}>
@@ -135,6 +159,12 @@ export function AiDecisionIntelligenceView({
                   <span className="font-mono text-cyan-300">{rec.value}</span>
                 </div>
               ))}
+              {response.dataSource && (
+                <div>
+                  <span className="text-slate-400">Source: </span>
+                  <span className="text-slate-300">{response.dataSource}</span>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -253,21 +283,40 @@ export function AiDecisionIntelligenceView({
 
       {/* Audit Ledger */}
       <div className="rounded-xl border border-slate-800/90 bg-[#0B172B]/85 p-4">
-        <h2 className="mb-2.5 text-sm font-semibold text-slate-100">
-          Human Authorization &amp; Decision Audit Trail
-        </h2>
-        <div className="max-h-52 overflow-y-auto divide-y divide-slate-800/60 text-xs">
-          {auditLogs.map((log) => (
-            <div key={log.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-              <div>
-                <span className="font-mono font-semibold text-cyan-300">{log.action}</span>{' '}
-                <span className="text-slate-400">by {log.actor} — </span>
-                <span className="text-slate-200">{log.details}</span>
-              </div>
-              <span className="font-mono text-[11px] text-slate-500">{log.created_at}</span>
-            </div>
-          ))}
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-100">
+            Human Authorization &amp; Decision Audit Trail
+          </h2>
+          {auditError && (
+            <button
+              type="button"
+              onClick={() => void loadAuditLogs()}
+              className="rounded border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-200 hover:bg-red-500/20"
+            >
+              Retry Audit Log Load
+            </button>
+          )}
         </div>
+        {auditError ? (
+          <div className="rounded-lg border border-red-500/35 bg-red-500/10 p-3 text-xs text-red-300">
+            {auditError}
+          </div>
+        ) : auditLogs.length === 0 ? (
+          <div className="py-4 text-xs text-slate-400">No audit trail events recorded yet.</div>
+        ) : (
+          <div className="max-h-52 overflow-y-auto divide-y divide-slate-800/60 text-xs">
+            {auditLogs.map((log) => (
+              <div key={log.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <div>
+                  <span className="font-mono font-semibold text-cyan-300">{log.action}</span>{' '}
+                  <span className="text-slate-400">by {log.actor} — </span>
+                  <span className="text-slate-200">{log.details}</span>
+                </div>
+                <span className="font-mono text-[11px] text-slate-500">{log.created_at}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

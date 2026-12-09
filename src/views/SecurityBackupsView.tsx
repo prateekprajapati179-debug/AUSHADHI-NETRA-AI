@@ -32,10 +32,12 @@ export function SecurityBackupsView({
   });
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadingData, setLoadingData] = useState(false);
 
   const loadSecurityData = useCallback(async () => {
     setError(null);
     if (currentUser?.role === 'ADMIN') {
+      setLoadingData(true);
       try {
         const [uRes, bRes] = await Promise.all([
           fetchOperatorUsersApi(),
@@ -45,13 +47,18 @@ export function SecurityBackupsView({
         setBackups(bRes.backups);
       } catch (err: any) {
         setError(err?.message || 'Unable to load operator directory/backups.');
+      } finally {
+        setLoadingData(false);
       }
     } else if (currentUser?.role === 'AUDITOR') {
+      setLoadingData(true);
       try {
         const bRes = await listBackupSnapshotsApi();
         setBackups(bRes.backups);
       } catch (err: any) {
         setError(err?.message || 'Unable to list snapshots.');
+      } finally {
+        setLoadingData(false);
       }
     }
   }, [currentUser]);
@@ -266,9 +273,13 @@ export function SecurityBackupsView({
             <div className="rounded-lg border border-slate-800 bg-[#071020] p-4 text-xs text-slate-400">
               Sign in as ADMIN or AUDITOR to view and restore SHA-256 verified SQLite snapshots.
             </div>
+          ) : loadingData ? (
+            <div className="rounded-lg border border-slate-800 bg-[#071020] p-4 text-xs text-slate-400">
+              Loading snapshot manifests from server storage...
+            </div>
           ) : backups.length === 0 ? (
             <div className="rounded-lg border border-slate-800 bg-[#071020] p-4 text-xs text-slate-400">
-              No snapshots created yet. Click &ldquo;Create Snapshot Now&rdquo; to archive full inventory, batches, audit logs, and Evidence Vault state cleanly inside <code className="text-slate-300">/backups</code>.
+              No snapshots created yet. Click &ldquo;Create Snapshot Now&rdquo; to archive full inventory, batches, audit logs, and Evidence Vault state inside the server snapshot directory (<code className="text-slate-300">/backups</code> locally, or ephemeral <code className="text-slate-300">/tmp</code> on Vercel serverless).
             </div>
           ) : (
             <div className="space-y-2 text-xs max-h-72 overflow-y-auto pr-1">

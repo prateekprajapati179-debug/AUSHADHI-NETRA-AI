@@ -1513,13 +1513,13 @@ export function resetAndSeedDatabase(db: DatabaseSync): void {
     'FAC-J',
     'MED-04',
     'ALL-MED04-FACJ',
-    92,
+    120,
     68,
-    -24,
+    -52,
     'DISCREPANCY',
     'OPEN',
-    'PGI-LKO Cycle Count Auditor',
-    'Physical shelf count verified 68 vials vs 92 digital ERP units (-24 variance). Truth Engine caps available Heparin stock to physical truth until reconciled.',
+    'PUN-KEM Cycle Count Auditor',
+    'Physical shelf count verified 68 vials vs 120 digital ERP units (-52 variance). Truth Engine caps available Heparin stock to physical truth until reconciled.',
     `${SIM_CURRENT_DATE}T07:50:00Z`
   );
 

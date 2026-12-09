@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Area,
   CartesianGrid,
@@ -34,6 +34,15 @@ export function PredictiveRiskRadarView({
     facilityId: initialFacilityId ?? 'FAC-A',
     medicineId: initialMedicineId ?? 'MED-X',
   });
+
+  useEffect(() => {
+    if (initialFacilityId || initialMedicineId) {
+      setSelectedPair((prev) => ({
+        facilityId: initialFacilityId ?? prev.facilityId,
+        medicineId: initialMedicineId ?? prev.medicineId,
+      }));
+    }
+  }, [initialFacilityId, initialMedicineId]);
 
   const sortedPredictions = [...overview.predictions]
     .filter((p) => (riskFilter === 'ALL' ? true : p.riskCategory === riskFilter))

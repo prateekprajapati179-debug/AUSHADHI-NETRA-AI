@@ -4,7 +4,10 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AuthRole, AuthSessionUser } from '../shared/types.js';
 
 // Runtime-only HMAC secret (never committed, defaults to ephemeral CSPRNG per server boot)
-const RUNTIME_SECRET = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const RUNTIME_SECRET =
+  process.env.SESSION_SECRET?.trim() ||
+  process.env.AUTH_SECRET?.trim() ||
+  crypto.randomBytes(32).toString('hex');
 
 export interface AuthenticatedRequest extends Request {
   authUser?: AuthSessionUser;

@@ -35,30 +35,151 @@ export class ApiError extends Error {
   code?: string;
   constructor(message: string, status: number, code?: string) {
     super(message);
+    this.name = 'ApiError';
     this.status = status;
     this.code = code;
   }
 }
 
+export interface SystemHealthStatus {
+  ok: boolean;
+  service: string;
+  date: string;
+  environment: string;
+  storageMode: string;
+  database: {
+    connected: boolean;
+    facilities: number;
+    medicines: number;
+    batches: number;
+  };
+  gemini: {
+    configured: boolean;
+    model: string;
+    mode: string;
+  };
+  dataNature: string;
+}
+
+export interface AssistantAskReply {
+  answer: string;
+  engineLabel: string;
+  mode?: 'gemini' | 'deterministic-fallback';
+  dataSource?: string;
+  fallbackReason?: string;
+  simulatedNotice?: string;
+  citedRecords: { label: string; value: string }[];
+}
+
 function authHeaders(extra?: Record<string, string>): Record<string, string> {
-  const headers: Record<string, string> = { ...(extra ?? {}) };
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(extra ?? {}),
+  };
   if (inMemoryAuthToken) {
     headers.Authorization = `Bearer ${inMemoryAuthToken}`;
   }
   return headers;
 }
 
-async function handleJson<T>(res: Response): Promise<T> {
-  const data = await res.json();
-  if (!res.ok) {
-    throw new ApiError(data?.error || `Request failed (${res.status})`, res.status, data?.code);
+export function parseJsonResponseText<T>(
+  res: { ok: boolean; status: number; headers: { get(name: string): string | null } },
+  rawText: string,
+  url: string
+): T {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const trimmed = rawText.trim();
+  const looksLikeJson = trimmed.startsWith('{') || trimmed.startsWith('[');
+
+  let parsed: any = null;
+  if (trimmed && (contentType.includes('application/json') || looksLikeJson)) {
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new ApiError(
+        `Received malformed JSON from ${url} (HTTP ${res.status}).`,
+        res.status,
+        'MALFORMED_JSON'
+      );
+    }
   }
-  return data as T;
+
+  if (!res.ok) {
+    if (parsed && typeof parsed === 'object' && typeof parsed.error === 'string') {
+      throw new ApiError(parsed.error, res.status, parsed.code);
+    }
+    const snippet = trimmed.slice(0, 120).replace(/\s+/g, ' ');
+    throw new ApiError(
+      `API request to ${url} failed (HTTP ${res.status}, content-type: ${contentType || 'unknown'}). Backend API may not be reachable or returned non-JSON: "${snippet}"`,
+      res.status,
+      'NON_JSON_ERROR_RESPONSE'
+    );
+  }
+
+  if (!trimmed) {
+    throw new ApiError(
+      `API endpoint ${url} returned an empty response body (HTTP ${res.status}).`,
+      res.status,
+      'EMPTY_RESPONSE'
+    );
+  }
+
+  if (!parsed || (!contentType.includes('application/json') && !looksLikeJson)) {
+    throw new ApiError(
+      `Expected JSON from ${url} but received ${contentType || 'non-JSON'} (HTTP ${res.status}). Ensure /api/* routes are handled by the backend serverless function.`,
+      res.status,
+      'UNEXPECTED_CONTENT_TYPE'
+    );
+  }
+
+  return parsed as T;
+}
+
+const API_BASE_URL = (import.meta.env?.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+export function resolveApiUrl(path: string): string {
+  if (!API_BASE_URL) return path;
+  if (/^https?:\/\//i.test(path)) return path;
+  return `${API_BASE_URL}${path.startsWith('/') ? '' : '/'}${path}`;
+}
+
+async function requestJson<T>(url: string, init: RequestInit = {}, timeoutMs = 15000): Promise<T> {
+  const resolvedUrl = resolveApiUrl(url);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(resolvedUrl, {
+      ...init,
+      signal: controller.signal,
+    });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new ApiError(
+        `Request to ${resolvedUrl} timed out after ${Math.round(timeoutMs / 1000)}s.`,
+        408,
+        'REQUEST_TIMEOUT'
+      );
+    }
+    throw new ApiError(
+      `Network error reaching ${resolvedUrl}: ${err?.message || 'Check server or internet connection.'}`,
+      0,
+      'NETWORK_ERROR'
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const rawText = await res.text();
+  return parseJsonResponseText<T>(res, rawText, resolvedUrl);
+}
+
+export async function fetchHealth(): Promise<SystemHealthStatus> {
+  return requestJson<SystemHealthStatus>('/api/health', { headers: authHeaders() }, 8000);
 }
 
 export async function fetchOverview(): Promise<NetworkOverview> {
-  const res = await fetch('/api/overview', { headers: authHeaders() });
-  return handleJson<NetworkOverview>(res);
+  return requestJson<NetworkOverview>('/api/overview', { headers: authHeaders() }, 20000);
 }
 
 // --- Security & Operator Auth ---
@@ -67,8 +188,7 @@ export async function fetchAuthStatus(): Promise<{
   envAdminConfigured: boolean;
   user: AuthSessionUser | null;
 }> {
-  const res = await fetch('/api/auth/status', { headers: authHeaders() });
-  return handleJson(res);
+  return requestJson('/api/auth/status', { headers: authHeaders() });
 }
 
 export async function claimInitialAdminApi(params: {
@@ -76,31 +196,28 @@ export async function claimInitialAdminApi(params: {
   displayName: string;
   password: string;
 }): Promise<{ user: AuthSessionUser; token: string }> {
-  const res = await fetch('/api/auth/claim-admin', {
+  return requestJson('/api/auth/claim-admin', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
-  return handleJson(res);
 }
 
 export async function loginOperatorApi(params: {
   username: string;
   password: string;
 }): Promise<{ user: AuthSessionUser; token: string }> {
-  const res = await fetch('/api/auth/login', {
+  return requestJson('/api/auth/login', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
-  return handleJson(res);
 }
 
 export async function fetchOperatorUsersApi(): Promise<{
   users: (AuthSessionUser & { createdAt: string })[];
 }> {
-  const res = await fetch('/api/auth/users', { headers: authHeaders() });
-  return handleJson(res);
+  return requestJson('/api/auth/users', { headers: authHeaders() });
 }
 
 export async function createOperatorUserApi(params: {
@@ -109,12 +226,11 @@ export async function createOperatorUserApi(params: {
   role: AuthRole;
   password: string;
 }): Promise<{ user: AuthSessionUser; users: (AuthSessionUser & { createdAt: string })[] }> {
-  const res = await fetch('/api/auth/users', {
+  return requestJson('/api/auth/users', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
-  return handleJson(res);
 }
 
 // --- Transfer Governance & Proof-of-Rescue Delivery ---
@@ -122,12 +238,11 @@ export async function reviewProposal(
   id: string,
   decision: 'Approved' | 'Rejected' | 'Cancelled'
 ): Promise<{ message: string; overview: NetworkOverview }> {
-  const res = await fetch(`/api/proposals/${encodeURIComponent(id)}/review`, {
+  return requestJson(`/api/proposals/${encodeURIComponent(id)}/review`, {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ decision }),
   });
-  return handleJson(res);
 }
 
 export async function confirmProposalReceiptApi(
@@ -135,22 +250,20 @@ export async function confirmProposalReceiptApi(
   receiverName?: string,
   outcomeNote?: string
 ): Promise<{ message: string; overview: NetworkOverview }> {
-  const res = await fetch(`/api/proposals/${encodeURIComponent(id)}/confirm-receipt`, {
+  return requestJson(`/api/proposals/${encodeURIComponent(id)}/confirm-receipt`, {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ receiverName, outcomeNote }),
   });
-  return handleJson(res);
 }
 
 // --- Simulators, Outbreaks & National Crisis Mission ---
 export async function triggerScenario(scenario: ScenarioType): Promise<{ overview: NetworkOverview }> {
-  const res = await fetch('/api/simulator/scenario', {
+  return requestJson('/api/simulator/scenario', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ scenario }),
   });
-  return handleJson(res);
 }
 
 export async function runDigitalTwin(params: {
@@ -159,12 +272,11 @@ export async function runDigitalTwin(params: {
   leadTimeDeltaDays?: number;
   affectedFacilityIds?: string[];
 }): Promise<{ overview: NetworkOverview }> {
-  const res = await fetch('/api/simulator/run', {
+  return requestJson('/api/simulator/run', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
-  return handleJson(res);
 }
 
 export async function simulateOutbreakApi(params: {
@@ -173,68 +285,61 @@ export async function simulateOutbreakApi(params: {
   affectedStates?: string[];
   affectedMedicineIds?: string[];
 }): Promise<{ overview: NetworkOverview }> {
-  const res = await fetch('/api/outbreak/simulate', {
+  return requestJson('/api/outbreak/simulate', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
-  return handleJson(res);
 }
 
 export async function simulateRouteDisasterApi(params: {
   routeId: string;
   disasterType: 'Flood' | 'Road Block' | 'Cold-Van Fault' | 'Restore';
 }): Promise<{ message: string; overview: NetworkOverview }> {
-  const res = await fetch('/api/routes/disaster-sim', {
+  return requestJson('/api/routes/disaster-sim', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
-  return handleJson(res);
 }
 
 export async function startNationalCrisisMissionApi(): Promise<{
   mission: RescueMissionSession;
   overview: NetworkOverview;
 }> {
-  const res = await fetch('/api/rescue-mission/start', {
+  return requestJson('/api/rescue-mission/start', {
     method: 'POST',
     headers: authHeaders(),
   });
-  return handleJson(res);
 }
 
 export async function startLiveDemo(): Promise<{ overview: NetworkOverview }> {
-  const res = await fetch('/api/simulator/live-demo/start', {
+  return requestJson('/api/simulator/live-demo/start', {
     method: 'POST',
     headers: authHeaders(),
   });
-  return handleJson(res);
 }
 
 export async function setLiveDemoStepApi(step: number): Promise<{ overview: NetworkOverview }> {
-  const res = await fetch('/api/simulator/live-demo/step', {
+  return requestJson('/api/simulator/live-demo/step', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ step }),
   });
-  return handleJson(res);
 }
 
 export async function triggerLiveDemoSurgeApi(): Promise<{ overview: NetworkOverview }> {
-  const res = await fetch('/api/simulator/live-demo/surge', {
+  return requestJson('/api/simulator/live-demo/surge', {
     method: 'POST',
     headers: authHeaders(),
   });
-  return handleJson(res);
 }
 
 export async function resetSimulation(): Promise<{ overview: NetworkOverview }> {
-  const res = await fetch('/api/simulator/reset', {
+  return requestJson('/api/simulator/reset', {
     method: 'POST',
     headers: authHeaders(),
   });
-  return handleJson(res);
 }
 
 export async function createPurchaseOrder(
@@ -242,83 +347,75 @@ export async function createPurchaseOrder(
   medicineId: string,
   quantity: number
 ): Promise<{ message: string; overview: NetworkOverview }> {
-  const res = await fetch('/api/procurement/create-po', {
+  return requestJson('/api/procurement/create-po', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ facilityId, medicineId, quantity }),
   });
-  return handleJson(res);
 }
 
-export async function askAssistant(question: string): Promise<{
-  answer: string;
-  engineLabel: string;
-  citedRecords: { label: string; value: string }[];
-}> {
-  const res = await fetch('/api/assistant/ask', {
-    method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ question }),
-  });
-  return handleJson(res);
+export async function askAssistant(question: string): Promise<AssistantAskReply> {
+  return requestJson(
+    '/api/assistant/ask',
+    {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ question }),
+    },
+    22000
+  );
 }
 
 export async function fetchAuditLogs(): Promise<{
   logs: { id: number; action: string; actor: string; details: string; created_at: string }[];
 }> {
-  const res = await fetch('/api/audit-logs', { headers: authHeaders() });
-  return handleJson(res);
+  return requestJson('/api/audit-logs', { headers: authHeaders() });
 }
 
 export async function runBlackoutSimulationApi(
   mode: BlackoutMode
 ): Promise<{ blackout: BlackoutSimulationResult; overview: NetworkOverview }> {
-  const res = await fetch('/api/rescue-network/blackout', {
+  return requestJson('/api/rescue-network/blackout', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ mode }),
   });
-  return handleJson(res);
 }
 
 export async function stageRescuePlanApi(
   strategyId: RescuePlanStrategyId
 ): Promise<{ message: string; stagedCount: number; overview: NetworkOverview }> {
-  const res = await fetch('/api/rescue-network/stage', {
+  return requestJson('/api/rescue-network/stage', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ strategyId }),
   });
-  return handleJson(res);
 }
 
 export async function runButterflyEffectApi(
   shocks: ButterflyShockType[]
 ): Promise<{ butterfly: ButterflyCascadeResult; overview: NetworkOverview }> {
-  const res = await fetch('/api/proof-network/butterfly', {
+  return requestJson('/api/proof-network/butterfly', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ shocks }),
   });
-  return handleJson(res);
 }
 
 export async function runNationalEmergencyApi(
   crises: ButterflyShockType[]
 ): Promise<{ emergency: NationalEmergencyResult; overview: NetworkOverview }> {
-  const res = await fetch('/api/proof-network/emergency', {
+  return requestJson('/api/proof-network/emergency', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ crises }),
   });
-  return handleJson(res);
 }
 
 export async function scanPassportQrApi(payload: string): Promise<QrScanVerificationResult> {
-  const res = await fetch(`/api/passports/scan?payload=${encodeURIComponent(payload)}`, {
+  return requestJson(`/api/passports/scan?payload=${encodeURIComponent(payload)}`, {
     headers: authHeaders(),
   });
-  return handleJson(res);
 }
 
 export async function quarantineOrReleaseBatchApi(
@@ -326,28 +423,25 @@ export async function quarantineOrReleaseBatchApi(
   action: 'Quarantine' | 'ReleaseQA',
   reason: string
 ): Promise<{ message: string; overview: NetworkOverview }> {
-  const res = await fetch(`/api/batches/${encodeURIComponent(batchId)}/quarantine`, {
+  return requestJson(`/api/batches/${encodeURIComponent(batchId)}/quarantine`, {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ action, reason }),
   });
-  return handleJson(res);
 }
 
 export async function updateEquityWeightsApi(
   weights: Partial<EquityPriorityConfig> & { reviewer?: string }
 ): Promise<{ config: EquityPriorityConfig; overview: NetworkOverview }> {
-  const res = await fetch('/api/equity-weights', {
+  return requestJson('/api/equity-weights', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(weights),
   });
-  return handleJson(res);
 }
 
 export async function verifyLedgerIntegrityApi(): Promise<EvidenceVaultChainStatus> {
-  const res = await fetch('/api/proof-network/verify-ledger', { headers: authHeaders() });
-  return handleJson(res);
+  return requestJson('/api/proof-network/verify-ledger', { headers: authHeaders() });
 }
 
 // --- Truth Engine Physical Reconciliation ---
@@ -357,12 +451,11 @@ export async function reconcileTruthCountApi(params: {
   physicalQty: number;
   notes?: string;
 }): Promise<{ message: string; overview: NetworkOverview }> {
-  const res = await fetch('/api/truth-engine/reconcile', {
+  return requestJson('/api/truth-engine/reconcile', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
-  return handleJson(res);
 }
 
 // --- Hindi Voice & Offline PHC Assistant ---
@@ -371,12 +464,11 @@ export async function parseVoicePhcApi(params: {
   defaultFacilityId?: string;
   clientTxId?: string;
 }): Promise<{ parsed: VoiceCommandParseResult }> {
-  const res = await fetch('/api/voice-phc/parse', {
+  return requestJson('/api/voice-phc/parse', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
-  return handleJson(res);
 }
 
 export async function commitVoicePhcApi(params: {
@@ -393,17 +485,15 @@ export async function commitVoicePhcApi(params: {
   tx?: PhcVoiceTransactionRecord;
   overview: NetworkOverview;
 }> {
-  const res = await fetch('/api/voice-phc/commit', {
+  return requestJson('/api/voice-phc/commit', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
-  return handleJson(res);
 }
 
 export async function fetchVoiceHistoryApi(): Promise<{ transactions: PhcVoiceTransactionRecord[] }> {
-  const res = await fetch('/api/voice-phc/history', { headers: authHeaders() });
-  return handleJson(res);
+  return requestJson('/api/voice-phc/history', { headers: authHeaders() });
 }
 
 // --- SQLite Snapshots & Restore ---
@@ -411,25 +501,22 @@ export async function createBackupSnapshotApi(): Promise<{
   snapshot: BackupSnapshotMeta;
   backups: BackupSnapshotMeta[];
 }> {
-  const res = await fetch('/api/security/backup', {
+  return requestJson('/api/security/backup', {
     method: 'POST',
     headers: authHeaders(),
   });
-  return handleJson(res);
 }
 
 export async function listBackupSnapshotsApi(): Promise<{ backups: BackupSnapshotMeta[] }> {
-  const res = await fetch('/api/security/backups', { headers: authHeaders() });
-  return handleJson(res);
+  return requestJson('/api/security/backups', { headers: authHeaders() });
 }
 
 export async function restoreBackupSnapshotApi(
   filename: string
 ): Promise<{ message: string; overview: NetworkOverview }> {
-  const res = await fetch('/api/security/restore', {
+  return requestJson('/api/security/restore', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ filename }),
   });
-  return handleJson(res);
 }

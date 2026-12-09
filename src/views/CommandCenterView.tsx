@@ -86,7 +86,10 @@ export function CommandCenterView({
     },
     {
       label: 'Est. Wastage Avoided',
-      value: `₹${(kpis.estimatedWastageAvoidedInr / 1000).toFixed(1)}k`,
+      value:
+        kpis.estimatedWastageAvoidedInr >= 100000
+          ? `₹${(kpis.estimatedWastageAvoidedInr / 100000).toFixed(2)}L`
+          : `₹${kpis.estimatedWastageAvoidedInr.toLocaleString('en-IN')}`,
       sub: `${kpis.estimatedWastageAvoidedUnits.toLocaleString('en-IN')} rescueable packs across SKUs`,
       onClick: () => onNavigate('analytics'),
     },
@@ -194,11 +197,11 @@ export function CommandCenterView({
           <div className="flex items-center justify-between">
             <span className="font-semibold text-slate-100">Impact Validation Lab</span>
             <span className="font-mono font-bold text-cyan-300 tabular-nums">
-              {overview.validationLab.methods[2].transferSafetyCompliancePct}% Safe
+              {overview.validationLab.methods[2].transferSafetyCompliancePct}% Verified
             </span>
           </div>
           <div className="mt-1 text-[11px] text-slate-400">
-            Stockout rate {overview.validationLab.methods[2].stockoutRatePct}% vs {overview.validationLab.methods[0].stockoutRatePct}% Traditional ERP
+            14d sim stockout {overview.validationLab.methods[2].stockoutRatePct}% vs {overview.validationLab.methods[0].stockoutRatePct}% Baseline
           </div>
         </button>
       </div>

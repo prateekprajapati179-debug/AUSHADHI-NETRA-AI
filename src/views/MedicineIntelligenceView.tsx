@@ -27,16 +27,22 @@ export function MedicineIntelligenceView({
   const [qaFeedback, setQaFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const [qrScanInput, setQrScanInput] = useState('');
   const [qrScanResult, setQrScanResult] = useState<QrScanVerificationResult | null>(null);
+  const [qrScanError, setQrScanError] = useState<string | null>(null);
   const [scanningQr, setScanningQr] = useState(false);
 
   const runQrScan = async (payloadToScan: string) => {
-    if (!payloadToScan.trim()) return;
+    if (!payloadToScan.trim()) {
+      setQrScanError('Enter or select an ANAI-QR passport payload or batch number before verifying.');
+      return;
+    }
     setScanningQr(true);
+    setQrScanError(null);
     try {
       const res = await scanPassportQrApi(payloadToScan.trim());
       setQrScanResult(res);
-    } catch {
+    } catch (err: any) {
       setQrScanResult(null);
+      setQrScanError(err?.message || 'Unable to verify QR passport signature.');
     } finally {
       setScanningQr(false);
     }
@@ -98,43 +104,56 @@ export function MedicineIntelligenceView({
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* Left: Medicine Selector List */}
         <div className="lg:col-span-4 rounded-xl border border-slate-800/90 bg-[#0B172B]/85 p-3 space-y-1.5 max-h-[580px] overflow-y-auto">
-          {filteredMeds.map((med) => {
-            const preds = overview.predictions.filter((p) => p.medicineId === med.id);
-            const crit = preds.filter((p) => p.riskCategory === 'Critical').length;
-            const totalUnits = preds.reduce((a, b) => a + b.currentStock, 0);
-            const active = med.id === selectedMed?.id;
-
-            return (
+          {filteredMeds.length === 0 ? (
+            <div className="rounded-lg border border-slate-800 bg-[#071020] p-6 text-center text-xs text-slate-400 space-y-2.5">
+              <div>No medicines match &ldquo;{search}&rdquo;.</div>
               <button
-                key={med.id}
                 type="button"
-                onClick={() => {
-                  setSelectedMedicineId(med.id);
-                  setSelectedBatchId(null);
-                  setQaFeedback(null);
-                }}
-                className={`w-full rounded-lg border p-3 text-left transition-colors ${
-                  active
-                    ? 'border-cyan-500/60 bg-cyan-500/10'
-                    : 'border-slate-800/70 bg-[#071020] hover:border-slate-700'
-                }`}
+                onClick={() => setSearch('')}
+                className="rounded-md bg-cyan-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-cyan-400"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-100">{med.name}</span>
-                  <span className="font-mono text-[11px] text-slate-400">{med.code}</span>
-                </div>
-                <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
-                  <span>{med.category} · {med.storageRequirement}</span>
-                  <span className="font-mono tabular-nums">{totalUnits} {med.unit}</span>
-                </div>
-                {crit > 0 && (
-                  <div className="mt-1.5 text-[11px] font-medium text-red-400">
-                    {crit} facilities at Critical shortage risk
-                  </div>
-                )}
+                Reset Search
               </button>
-            );
-          })}
+            </div>
+          ) : (
+            filteredMeds.map((med) => {
+              const preds = overview.predictions.filter((p) => p.medicineId === med.id);
+              const crit = preds.filter((p) => p.riskCategory === 'Critical').length;
+              const totalUnits = preds.reduce((a, b) => a + b.currentStock, 0);
+              const active = med.id === selectedMed?.id;
+
+              return (
+                <button
+                  key={med.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedMedicineId(med.id);
+                    setSelectedBatchId(null);
+                    setQaFeedback(null);
+                  }}
+                  className={`w-full rounded-lg border p-3 text-left transition-colors ${
+                    active
+                      ? 'border-cyan-500/60 bg-cyan-500/10'
+                      : 'border-slate-800/70 bg-[#071020] hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-100">{med.name}</span>
+                    <span className="font-mono text-[11px] text-slate-400">{med.code}</span>
+                  </div>
+                  <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                    <span>{med.category} · {med.storageRequirement}</span>
+                    <span className="font-mono tabular-nums">{totalUnits} {med.unit}</span>
+                  </div>
+                  {crit > 0 && (
+                    <div className="mt-1.5 text-[11px] font-medium text-red-400">
+                      {crit} facilities at Critical shortage risk
+                    </div>
+                  )}
+                </button>
+              );
+            })
+          )}
         </div>
 
         {/* Right: Selected Medicine Network View & Batch Table */}
@@ -417,6 +436,11 @@ export function MedicineIntelligenceView({
                         {scanningQr ? 'Scanning...' : 'Verify QR'}
                       </button>
                     </div>
+                    {qrScanError && (
+                      <div className="rounded-md border border-red-500/40 bg-red-500/10 px-2.5 py-2 text-[11px] text-red-300">
+                        {qrScanError}
+                      </div>
+                    )}
                     {qrScanResult && (
                       <div
                         className={`rounded-md border p-2.5 space-y-1 ${

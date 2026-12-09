@@ -52,15 +52,18 @@ export function HindiVoicePhcView({
   const [offlineMode, setOfflineMode] = useState(false);
   const [offlineQueue, setOfflineQueue] = useState<OfflineQueuedVoiceTx[]>([]);
   const [history, setHistory] = useState<PhcVoiceTransactionRecord[]>([]);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [parsing, setParsing] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
   const loadHistory = async () => {
+    setHistoryError(null);
     try {
       const res = await fetchVoiceHistoryApi();
       setHistory(res.transactions);
-    } catch {
-      // keep existing history
+    } catch (err: any) {
+      setHistoryError(err?.message || 'Unable to load synced PHC voice transaction ledger.');
     }
   };
 
@@ -104,8 +107,12 @@ export function HindiVoicePhcView({
 
   const handleParse = async (textOverride?: string) => {
     const input = textOverride ?? transcript;
-    if (!input.trim()) return;
+    if (!input.trim()) {
+      setStatusMsg('Enter or select a Hindi, Hinglish, or English phrase before parsing.');
+      return;
+    }
     setStatusMsg(null);
+    setParsing(true);
     try {
       const clientTxId = `PHC-TX-${Date.now().toString(36).toUpperCase()}`;
       const res = await parseVoicePhcApi({
@@ -116,6 +123,8 @@ export function HindiVoicePhcView({
       setParsed(res.parsed);
     } catch (err: any) {
       setStatusMsg(err?.message || 'Unable to parse voice command.');
+    } finally {
+      setParsing(false);
     }
   };
 
@@ -324,11 +333,12 @@ export function HindiVoicePhcView({
                 </button>
                 <button
                   type="button"
+                  disabled={parsing || syncing}
                   onClick={() => void handleParse()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50 whitespace-nowrap"
                 >
                   <Send className="h-3.5 w-3.5" />
-                  Parse Structured Intent
+                  {parsing ? 'Parsing...' : 'Parse Structured Intent'}
                 </button>
               </div>
             </div>
@@ -450,9 +460,25 @@ export function HindiVoicePhcView({
           </div>
 
           <div className="rounded-xl border border-slate-800/90 bg-[#0B172B]/85 p-4 space-y-3">
-            <div className="text-xs font-semibold text-slate-100">
-              Synced PHC Voice Ledger ({history.length})
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-100">
+                Synced PHC Voice Ledger ({history.length})
+              </div>
+              {historyError && (
+                <button
+                  type="button"
+                  onClick={() => void loadHistory()}
+                  className="rounded border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-[11px] font-medium text-red-200 hover:bg-red-500/20"
+                >
+                  Retry
+                </button>
+              )}
             </div>
+            {historyError && (
+              <div className="rounded-lg border border-red-500/35 bg-red-500/10 p-2.5 text-xs text-red-300">
+                {historyError}
+              </div>
+            )}
             {history.length === 0 ? (
               <p className="text-xs text-slate-400">No voice transactions synced yet.</p>
             ) : (

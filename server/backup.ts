@@ -1,16 +1,29 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BackupSnapshotMeta } from '../shared/types.js';
+import { isServerlessRuntime } from './db.js';
 
-const BACKUPS_DIR = path.resolve(process.cwd(), 'backups');
+function getBackupsDir(): string {
+  if (isServerlessRuntime()) {
+    return path.join(os.tmpdir(), 'aushadhi_backups');
+  }
+  try {
+    fs.accessSync(process.cwd(), fs.constants.W_OK);
+    return path.resolve(process.cwd(), 'backups');
+  } catch {
+    return path.join(os.tmpdir(), 'aushadhi_backups');
+  }
+}
 
 function ensureBackupsDir(): string {
-  if (!fs.existsSync(BACKUPS_DIR)) {
-    fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+  const dir = getBackupsDir();
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
   }
-  return BACKUPS_DIR;
+  return dir;
 }
 
 function resolveSafeBackupPath(filename: string): string {

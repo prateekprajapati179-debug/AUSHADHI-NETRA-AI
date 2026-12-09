@@ -65,7 +65,8 @@ export function runInventoryTruthEngine(
         batchNumber: row.batch_number,
         digitalQty: Number(row.quantity),
         verifiedPhysicalQty: 0,
-        excludedUnits: Math.abs(Number(row.quantity)),
+        // Negative ledger entries are blocked from reducing physical inventory (0 positive units removed)
+        excludedUnits: 0,
         status: 'EXCLUDED',
         detectionRule: 'Impossible Negative Ledger Quantity (< 0)',
         detail: `Batch ${row.batch_number} reports impossible negative balance (${row.quantity} ${med?.unit ?? 'units'}). Quarantined from stock summation.`,
@@ -103,8 +104,14 @@ export function runInventoryTruthEngine(
     }
     seenBatchKeys.set(dupKey, row);
 
-    // Expired / Recalled / Damaged / Unverified Storage / Unknown Telemetry
+    // Expired / Recalled / Damaged / Unverified Storage / Unknown Telemetry / Incompatible Dosage-Pack
     const daysLeft = diffDaysIso(SIM_CURRENT_DATE, row.expiry_date);
+    const packIncompatible =
+      Boolean(med) &&
+      ((Boolean(row.strength) && row.strength !== med!.strength) ||
+        (Boolean(row.dosage_form) && row.dosage_form !== med!.dosageForm) ||
+        (Boolean(row.pack_unit) && !med!.compatiblePackUnits.includes(row.pack_unit)));
+
     if (
       daysLeft <= 0 ||
       Boolean(row.is_recalled) ||
@@ -153,6 +160,27 @@ export function runInventoryTruthEngine(
         detail: `Batch ${row.batch_number} lacks verified storage telemetry (${row.quality_status}); ${row.quantity} ${med?.unit ?? 'units'} treated as unverified and excluded until QA clearance.`,
         auditedAt: `${SIM_CURRENT_DATE}T08:00:00Z`,
       });
+    } else if (packIncompatible) {
+      excludedBatchIds.add(row.id);
+      anomalies.push({
+        id: `TRUTH-PACK-${row.id}`,
+        anomalyType: 'PHYSICAL_DIGITAL_DISCREPANCY',
+        severity: 'High',
+        facilityId: row.facility_id,
+        facilityCode: fac?.code ?? row.facility_id,
+        facilityName: fac?.name ?? row.facility_id,
+        medicineId: row.medicine_id,
+        medicineName: med?.name ?? row.medicine_id,
+        batchId: row.id,
+        batchNumber: row.batch_number,
+        digitalQty: Number(row.quantity),
+        verifiedPhysicalQty: 0,
+        excludedUnits: Math.max(0, Number(row.quantity)),
+        status: 'EXCLUDED',
+        detectionRule: 'Strength / Dosage Form / Pack-Unit Integrity Check',
+        detail: `Batch ${row.batch_number} (${row.strength} ${row.dosage_form}, ${row.pack_unit}) conflicts with master SKU (${med!.strength} ${med!.dosageForm}); ${row.quantity} units excluded.`,
+        auditedAt: `${SIM_CURRENT_DATE}T08:00:00Z`,
+      });
     }
   }
 
@@ -169,10 +197,22 @@ export function runInventoryTruthEngine(
       const existingCap = physicalStockCaps.get(pairKey);
       physicalStockCaps.set(pairKey, existingCap !== undefined ? Math.min(existingCap, cap) : cap);
 
+      // Compute actual live Verified QA digital stock in SQLite for exact reconciliation consistency
+      const liveDigitalQty = allBatches
+        .filter(
+          (b) =>
+            b.facility_id === ar.facility_id &&
+            b.medicine_id === ar.medicine_id &&
+            Number(b.quantity) > 0 &&
+            !excludedBatchIds.has(b.id)
+        )
+        .reduce((s, b) => s + Number(b.quantity), 0);
+      const effectiveDigital = liveDigitalQty > 0 ? liveDigitalQty : Number(ar.digital_qty);
+
       anomalies.push({
         id: ar.id,
         anomalyType: 'PHYSICAL_DIGITAL_DISCREPANCY',
-        severity: Math.abs(Number(ar.variance_qty)) >= 20 ? 'Critical' : 'High',
+        severity: Math.abs(effectiveDigital - cap) >= 20 ? 'Critical' : 'High',
         facilityId: ar.facility_id,
         facilityCode: fac?.code ?? ar.facility_id,
         facilityName: fac?.name ?? ar.facility_id,
@@ -180,9 +220,9 @@ export function runInventoryTruthEngine(
         medicineName: med?.name ?? ar.medicine_id,
         batchId: ar.batch_id,
         batchNumber: ar.batch_id,
-        digitalQty: Number(ar.digital_qty),
-        verifiedPhysicalQty: Number(ar.physical_qty),
-        excludedUnits: Math.max(0, Number(ar.digital_qty) - Number(ar.physical_qty)),
+        digitalQty: effectiveDigital,
+        verifiedPhysicalQty: cap,
+        excludedUnits: Math.max(0, effectiveDigital - cap),
         status: 'OPEN',
         detectionRule: 'Digital ERP vs Physical Cycle Count Audit',
         detail: ar.notes,

@@ -1,13 +1,51 @@
 import { DatabaseSync } from 'node:sqlite';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
 let dbInstance: DatabaseSync | null = null;
+let resolvedDbPath = '';
+
+export function isServerlessRuntime(): boolean {
+  return Boolean(
+    process.env.VERCEL ||
+      process.env.VERCEL_ENV ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.NOW_REGION
+  );
+}
+
+function isDirWritable(dir: string): boolean {
+  try {
+    fs.accessSync(dir, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getRuntimeStorageInfo() {
+  const serverless = isServerlessRuntime() || !isDirWritable(process.cwd());
+  return {
+    environment: serverless ? 'vercel-serverless' : 'local-node',
+    storageMode: serverless ? 'ephemeral-serverless-tmp' : 'local-sqlite-file',
+    dbPath: resolvedDbPath || (serverless ? path.join(os.tmpdir(), 'aushadhi_netra.db') : path.resolve(process.cwd(), 'aushadhi_netra.db')),
+  };
+}
 
 export function getDb(): DatabaseSync {
   if (!dbInstance) {
-    const dbPath = path.resolve(process.cwd(), 'aushadhi_netra.db');
-    dbInstance = new DatabaseSync(dbPath);
-    dbInstance.exec('PRAGMA journal_mode = WAL;');
+    const useTmp = isServerlessRuntime() || !isDirWritable(process.cwd());
+    resolvedDbPath = useTmp
+      ? path.join(os.tmpdir(), 'aushadhi_netra.db')
+      : path.resolve(process.cwd(), 'aushadhi_netra.db');
+
+    dbInstance = new DatabaseSync(resolvedDbPath);
+    try {
+      dbInstance.exec('PRAGMA journal_mode = WAL;');
+    } catch {
+      // Fallback safely if /tmp or container FS disallows WAL mode
+    }
     dbInstance.exec('PRAGMA foreign_keys = ON;');
     initializeSchema(dbInstance);
   }

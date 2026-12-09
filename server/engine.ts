@@ -2139,15 +2139,41 @@ export function computeFullIntelligence(
     unitMap.get(med.unit)!.skus.add(med.id);
   }
 
+  // Transferable surplus strictly excludes batches with shelf life < minShelfLifeDaysForTransfer
+  const transferableByPair = new Map<string, number>();
+  for (const pred of predictions) {
+    const med = medicineMap.get(pred.medicineId);
+    const pairKey = `${pred.facilityId}|${pred.medicineId}`;
+    const rawPairBatches = batchByPairMap.get(pairKey) ?? [];
+    const eligibleForTransferQty = rawPairBatches
+      .filter((b) => {
+        const bStrength = b.strength || med?.strength;
+        const bForm = b.dosageForm || med?.dosageForm;
+        const bPack = b.packUnit || med?.unit;
+        return (
+          b.quantity > 0 &&
+          !truthAudit.excludedBatchIds.has(b.id) &&
+          b.daysUntilExpiry >= (med?.minShelfLifeDaysForTransfer ?? 14) &&
+          !b.isRecalled &&
+          b.storageVerified &&
+          b.qualityStatus === 'Verified QA' &&
+          (!med || (bStrength === med.strength && bForm === med.dosageForm && med.compatiblePackUnits.includes(bPack ?? '')))
+        );
+      })
+      .reduce((s, b) => s + b.quantity, 0);
+    const usableTransferQty = Math.min(pred.currentStock, eligibleForTransferQty);
+    const surplus = Math.max(0, usableTransferQty - pred.safetyStock);
+    transferableByPair.set(pairKey, surplus);
+  }
+
   for (const pred of predictions) {
     const uEntry = unitMap.get(pred.unit);
     if (!uEntry) continue;
     const med = medicineMap.get(pred.medicineId);
+    const pairKey = `${pred.facilityId}|${pred.medicineId}`;
     uEntry.totalUsableStock += pred.currentStock;
     uEntry.totalSafetyStock += pred.safetyStock;
-    if (pred.currentStock > pred.safetyStock) {
-      uEntry.transferableSurplus += pred.currentStock - pred.safetyStock;
-    }
+    uEntry.transferableSurplus += transferableByPair.get(pairKey) ?? 0;
     uEntry.totalStockValueInr += Math.round(pred.currentStock * (med?.unitCostInr ?? 0));
   }
 
@@ -2177,9 +2203,7 @@ export function computeFullIntelligence(
 
   const totalMedicineInventoryUnits = predictions.reduce((a, b) => a + b.currentStock, 0);
 
-  const availableSurplusUnits = predictions
-    .filter((p) => p.currentStock > p.safetyStock)
-    .reduce((a, b) => a + (b.currentStock - b.safetyStock), 0);
+  const availableSurplusUnits = Array.from(transferableByPair.values()).reduce((a, b) => a + b, 0);
 
   const seenAlertKeys = new Set<string>();
   const recentAlerts: NetworkOverview['recentAlerts'] = [];
@@ -2277,6 +2301,11 @@ export function computeFullIntelligence(
     predictions,
     expiryRescues,
     proposals: generatedProposals,
+    simulatedAiStockoutsCount: simCombined.stockouts,
+    simulatedBaselineStockoutsCount: simNone.stockouts,
+    totalBatchesScanned: truthAudit.report.totalBatchesScanned,
+    verifiedCleanBatches: truthAudit.report.verifiedCleanBatches,
+    rejectedUnsafeCandidatesCount: rejectedCandidates.length,
   });
 
   return {

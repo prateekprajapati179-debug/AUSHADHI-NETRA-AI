@@ -83,7 +83,19 @@ export function ProcurementPlannerView({
       </div>
 
       <div className="space-y-3">
-        {items.slice(0, 30).map((item) => (
+        {items.length === 0 ? (
+          <div className="rounded-xl border border-slate-800/90 bg-[#0B172B]/85 p-8 text-center text-xs text-slate-400 space-y-2.5">
+            <div>No procurement recommendations match the &ldquo;{urgencyFilter}&rdquo; urgency filter.</div>
+            <button
+              type="button"
+              onClick={() => setUrgencyFilter('ALL')}
+              className="rounded-lg bg-cyan-500 px-3.5 py-1.5 font-semibold text-slate-950 hover:bg-cyan-400"
+            >
+              Show All Procurement Plans
+            </button>
+          </div>
+        ) : (
+          items.slice(0, 30).map((item) => (
           <div
             key={`${item.facilityId}-${item.medicineId}`}
             className="rounded-xl border border-slate-800/90 bg-[#0B172B]/85 p-4 space-y-2.5"
@@ -165,7 +177,8 @@ export function ProcurementPlannerView({
 
             <p className="text-xs text-slate-300">{item.explanation}</p>
           </div>
-        ))}
+        ))
+        )}
       </div>
     </div>
   );

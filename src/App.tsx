@@ -41,6 +41,7 @@ import {
   confirmProposalReceiptApi,
   createPurchaseOrder,
   fetchAuthStatus,
+  fetchHealth,
   fetchOverview,
   quarantineOrReleaseBatchApi,
   reconcileTruthCountApi,
@@ -60,6 +61,7 @@ import {
   triggerLiveDemoSurgeApi,
   updateEquityWeightsApi,
   verifyLedgerIntegrityApi,
+  type SystemHealthStatus,
 } from './api';
 import { LiveDemoBar, type NavTab } from './components/LiveDemoBar';
 import { AuthAccessModal } from './components/AuthAccessModal';
@@ -122,6 +124,9 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authReasonPrompt, setAuthReasonPrompt] = useState<string | null>(null);
 
+  // Backend System Health status (verified against /api/health)
+  const [systemHealth, setSystemHealth] = useState<SystemHealthStatus | null>(null);
+
   // Interactive National Crisis Mission Modal state
   const [crisisMission, setCrisisMission] = useState<RescueMissionSession | null>(null);
 
@@ -140,6 +145,10 @@ export default function App() {
   const handleAuthErrorIfNeeded = useCallback(
     (err: any, fallbackActionLabel: string) => {
       if (err?.status === 401 || err?.status === 403) {
+        if (err?.status === 401) {
+          setApiAuthToken(null);
+          setAuthUser(null);
+        }
         promptAuth(err?.message || `Operator authorization required for ${fallbackActionLabel}.`);
         return true;
       }
@@ -160,12 +169,19 @@ export default function App() {
   }, []);
 
   const loadData = useCallback(async () => {
+    setLoading(true);
     try {
       setError(null);
-      const data = await fetchOverview();
+      const [data, health] = await Promise.all([
+        fetchOverview(),
+        fetchHealth().catch(() => null),
+      ]);
       setOverview(data);
+      if (health) setSystemHealth(health);
     } catch (err: any) {
       setError(err?.message || 'Failed to load network intelligence');
+      const health = await fetchHealth().catch(() => null);
+      if (health) setSystemHealth(health);
     } finally {
       setLoading(false);
     }
@@ -686,13 +702,29 @@ export default function App() {
               <div className="h-80 animate-pulse rounded-xl bg-[#0B172B]" />
             </div>
           ) : error || !overview ? (
-            <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-6 text-sm text-red-200">
+            <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-6 text-sm text-red-200 space-y-3">
               <div className="font-semibold">Unable to load intelligence engine</div>
-              <p className="mt-1 text-xs text-red-300">{error}</p>
+              <p className="text-xs text-red-300 leading-relaxed">{error}</p>
+              <div className="rounded-lg border border-red-500/30 bg-[#060D1A]/70 p-3 text-xs text-slate-300 space-y-1">
+                <div>
+                  <span className="text-slate-400">Backend API Health: </span>
+                  <span className="font-mono text-cyan-300">
+                    {systemHealth
+                      ? `Connected (${systemHealth.environment}, ${systemHealth.database.facilities} nodes)`
+                      : 'Unreachable (/api/overview or /api/health returned non-JSON or timed out)'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  If running on Vercel, confirm `/api/[...path].ts`, `/api/index.ts`, and `vercel.json` are deployed with Node 22.x runtime enabled.
+                </div>
+              </div>
               <button
                 type="button"
-                onClick={() => void loadData()}
-                className="mt-3 rounded-lg bg-red-500 px-3 py-1.5 text-xs font-semibold text-white"
+                onClick={() => {
+                  void loadData();
+                  void refreshAuthStatus();
+                }}
+                className="rounded-lg bg-red-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-400"
               >
                 Retry Connection
               </button>

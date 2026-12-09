@@ -17,8 +17,23 @@ export function buildImpactValidationLabReport(params: {
   predictions: StockoutPrediction[];
   expiryRescues: ExpiryRescueItem[];
   proposals: TransferProposal[];
+  simulatedAiStockoutsCount?: number;
+  simulatedBaselineStockoutsCount?: number;
+  totalBatchesScanned?: number;
+  verifiedCleanBatches?: number;
+  rejectedUnsafeCandidatesCount?: number;
 }): ValidationLabReport {
-  const { facilities, predictions, expiryRescues, proposals } = params;
+  const {
+    facilities,
+    predictions,
+    expiryRescues,
+    proposals,
+    simulatedAiStockoutsCount,
+    simulatedBaselineStockoutsCount,
+    totalBatchesScanned = 0,
+    verifiedCleanBatches = 0,
+    rejectedUnsafeCandidatesCount = 0,
+  } = params;
   const totalPairs = Math.max(1, predictions.length);
 
   // Empirical forecast accuracy directly averaged across monitored SKU-facility series
@@ -49,7 +64,7 @@ export function buildImpactValidationLabReport(params: {
       return sum + (sel?.backtestRmse ?? p.forecastEvaluation.rmse);
     }, 0) / evalCount;
 
-  // Deterministic policy replay counts derived directly from active predictions, expiry lots & proposals
+  // Deterministic policy replay counts derived directly from active predictions, expiry lots & 14d simulation
   const atRiskCount = predictions.filter(
     (p) => p.riskCategory === 'Critical' || p.riskCategory === 'High'
   ).length;
@@ -87,24 +102,37 @@ export function buildImpactValidationLabReport(params: {
       ? Number((82 + (ruralCovered / ruralCritical.length) * 16).toFixed(1))
       : 94.5;
 
-  const traditionalStockoutFreq = Number((((atRiskCount + criticalCount * 0.45) / totalPairs) * 100).toFixed(1));
+  const baselineReactiveStockoutFreq =
+    simulatedBaselineStockoutsCount !== undefined
+      ? Number(((simulatedBaselineStockoutsCount / totalPairs) * 100).toFixed(1))
+      : Number((((atRiskCount + criticalCount * 0.45) / totalPairs) * 100).toFixed(1));
   const thresholdStockoutFreq = Number(((atRiskCount / totalPairs) * 100).toFixed(1));
-  const aiRemainingAtRisk = Math.max(0, atRiskCount - solvedPairs.size);
+
+  // Use actual 14d discrete-time counterfactual simulation result rather than assuming zero residual stockout
+  const aiRemainingAtRisk =
+    simulatedAiStockoutsCount !== undefined
+      ? simulatedAiStockoutsCount
+      : Math.max(0, atRiskCount - solvedPairs.size);
   const aiStockoutFreq = Number(((aiRemainingAtRisk / totalPairs) * 100).toFixed(1));
 
   const aiExpiryWasteRate = Number(Math.max(2, ((totalExpiringUnits - rescuedExpiryUnits) / totalExpiringUnits) * 100).toFixed(1));
-  const aiUnmetDemandPct = Number(Math.max(1.2, (aiRemainingAtRisk / totalPairs) * 65).toFixed(1));
-  const aiSafetyCompliancePct = Number(((safeProposals / totalProposals) * 100).toFixed(1));
+  const aiUnmetDemandPct = Number(Math.max(0.5, (aiRemainingAtRisk / totalPairs) * 65).toFixed(1));
+
+  // Honest safety compliance: reflects both Proof-Carrying proposal checks AND unverified/excluded batch ratio in warehouse
+  const lotIntegrityRatio =
+    totalBatchesScanned > 0 ? verifiedCleanBatches / totalBatchesScanned : 1;
+  const proposalProofRatio = safeProposals / totalProposals;
+  const aiSafetyCompliancePct = Number((proposalProofRatio * lotIntegrityRatio * 100).toFixed(1));
 
   const methods: ValidationMethodMetrics[] = [
     {
       methodId: 'traditional_inventory',
       methodName: '1. Traditional Inventory Management (Reactive ERP)',
-      stockoutRatePct: traditionalStockoutFreq,
+      stockoutRatePct: baselineReactiveStockoutFreq,
       forecastMae: Number((avgMaMae * 1.18).toFixed(2)),
       forecastRmse: Number((avgMaRmse * 1.2).toFixed(2)),
       expiryWastePct: 92.4,
-      unmetDemandPct: Number(Math.min(68, traditionalStockoutFreq * 0.88).toFixed(1)),
+      unmetDemandPct: Number(Math.min(68, baselineReactiveStockoutFreq * 0.88).toFixed(1)),
       avgResponseHours: 144.0, // 6-day manual supplier reorder cycle
       ruralEquityCoveragePct: 41.0,
       transferSafetyCompliancePct: 61.5,
@@ -134,7 +162,7 @@ export function buildImpactValidationLabReport(params: {
       avgResponseHours: Number(avgTransitHours.toFixed(1)),
       ruralEquityCoveragePct: aiFairnessScore,
       transferSafetyCompliancePct: aiSafetyCompliancePct,
-      notes: 'Combines Truth Engine filtering, Holt-Winters + GBDT forecasting, 10-check Proof-Carrying Rescue, and rural PHC/CHC equity priority.',
+      notes: `14d simulation leaves ${aiRemainingAtRisk}/${totalPairs} residual stockouts (${aiStockoutFreq}%) during transit/lead lag; ${safeProposals}/${proposals.length} proposals PROVEN_SAFE while ${totalBatchesScanned - verifiedCleanBatches} unverified/quarantined batches & ${rejectedUnsafeCandidatesCount} unsafe candidates are blocked.`,
     },
   ];
 
@@ -147,8 +175,8 @@ export function buildImpactValidationLabReport(params: {
     methods,
     assumptions: [
       'MAE and RMSE are measured deterministically across 14-day walk-forward holdouts of each 90-day SQLite consumption series.',
-      'Traditional & Basic Threshold baselines represent no inter-hospital FEFO transfer and reactive or static reorder triggers over identical inventory batches.',
-      'Response time for AI Rescue reflects live transit corridor hours after human ADMIN authorization.',
+      'Traditional & AI stockout rates reflect discrete-time 14-day depletion replay accounting for transfer transit hours and supplier lead times.',
+      'Safety Gate compliance combines transfer proposal proof verification with verified clean inventory lot ratio (never reporting 100% while unverified/quarantined stock exists).',
     ],
     limitations: [
       'Evaluated on simulated national hospital datasets (not live hospital EHR/ERP feeds); prospective multi-hospital pilot calibration is required prior to clinical deployment.',
